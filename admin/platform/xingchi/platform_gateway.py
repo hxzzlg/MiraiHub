@@ -170,10 +170,15 @@ def refresh_account(acc: Account) -> dict:
     return out
 
 
-def _create_key(access_token: str, *, name: str = "miraihub-auto", group_id: int = 3) -> dict:
-    """在站点上建一个 API Key。`group_id=3` 是「GPT公益」。"""
+def _create_key(access_token: str, *, name: str = "miraihub-auto", group_id: int = 3,
+                timeout: float = 45.0) -> dict:
+    """在站点上建一个 API Key。`group_id=3` 是「GPT公益」。
+
+    失败抛 `RuntimeError`：调用方（`provision_fast` / `login_capture`）各自决定
+    是降级落库还是记一条警告 —— 这里不吞异常，否则「没 key」会被当成成功。
+    """
     status, payload = _req("/api/v1/keys", method="POST", token=access_token,
-                           body={"name": name, "group_id": group_id})
+                           body={"name": name, "group_id": group_id}, timeout=timeout)
     if status != 200 or payload.get("code") != 0:
         raise RuntimeError(f"建 key 失败 HTTP {status}")
     return payload.get("data") or {}
@@ -262,8 +267,12 @@ def provision_fast(acc: Account, *, group_id: int = 3, key_name: str = "miraihub
 
     # ---- 3) 建 key：失败不阻塞，号照样落库
     if not info.get("key"):
-        key, kerr = _create_key(access, name=key_name, group_id=group_id,
-                                timeout=T_CREATE_KEY)
+        try:
+            key = _create_key(access, name=key_name, group_id=group_id,
+                              timeout=T_CREATE_KEY)
+        except Exception as exc:  # noqa: BLE001 - 建 key 失败只影响可用性，不该丢号
+            key = {}
+            errors["key"] = str(exc)[:160]
         if key:
             patch.update({
                 "key": key.get("key"),
@@ -274,7 +283,7 @@ def provision_fast(acc: Account, *, group_id: int = 3, key_name: str = "miraihub
             result["key"] = "created"
         else:
             result["key"] = "failed"
-            errors["key"] = kerr
+            errors.setdefault("key", "建 key 未返回数据")
 
     result["provision"] = "ok" if not errors else "partial"
     if errors:
